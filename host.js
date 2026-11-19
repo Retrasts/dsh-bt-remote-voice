@@ -18,6 +18,7 @@
  * 面板会检测并给出提示。
  */
 
+import fs from 'node:fs'
 import { EventEmitter } from 'node:events'
 
 import { AtvvSession, pcmToWav, hex } from './lib/atvv.js'
@@ -60,6 +61,17 @@ const DEFAULT_CONFIG = {
    * 没有权限时可以把这里设成 "sudo -n python3"（前提是 sudoers 允许免密）。
    */
   keyHelperCommand: 'python3',
+  /**
+   * 识别引擎选择：
+   *   'dsh'      走 DSH 的 speechToText 服务（默认）
+   *   'external' 直接走 externalAsrCommand
+   */
+  asrEngine: 'dsh',
+  /**
+   * 识别结果后处理词表文件（JSON）。存在时在出字前做一次字符串替换，
+   * 用来纠正模型对专有名词的稳定误识别，例如 提诉 -> 提速。
+   */
+  hotwordsFile: '',
   /**
    * 没有启用 DSH 的 speech-to-text 插件时的降级识别命令。
    * 命令会收到 WAV 文件路径作为最后一个参数，stdout 作为识别结果。
@@ -449,7 +461,50 @@ export class BridgeRuntime extends EventEmitter {
    * 优先用 DSH 的 speechToText；没接入时退回 config.externalAsrCommand
    * （命令收到 wav 路径作为最后一个参数，stdout 输出文本）。
    */
+  /** 读热词表（带缓存，文件改动后自动失效）。 */
+  loadHotwords(config) {
+    const file = config.hotwordsFile
+    if (!file) return null
+    try {
+      const stat = fs.statSync(file)
+      if (this.hotwordCache && this.hotwordCache.file === file && this.hotwordCache.mtime === stat.mtimeMs) {
+        return this.hotwordCache.map
+      }
+      const raw = JSON.parse(fs.readFileSync(file, 'utf8'))
+      const map = raw?.replacements ?? raw ?? {}
+      this.hotwordCache = { file, mtime: stat.mtimeMs, map }
+      return map
+    } catch (error) {
+      this.note('warn', `热词表读取失败: ${error?.message ?? error}`)
+      return null
+    }
+  }
+
+  /** 对识别结果做词表替换。长词优先，避免「老版本」被「版本」之类的短键抢先命中。 */
+  applyHotwords(text, config) {
+    const map = this.loadHotwords(config)
+    if (!map || !text) return text
+    const caseSensitive = map.__caseSensitive === true
+    let out = text
+    const keys = Object.keys(map)
+      .filter((k) => !k.startsWith('_') && typeof map[k] === 'string')
+      .sort((a, b) => b.length - a.length)
+    for (const key of keys) {
+      if (!key) continue
+      const pattern = caseSensitive
+        ? key
+        : key.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+      out = out.replace(new RegExp(pattern, 'gi'), map[key])
+    }
+    return out
+  }
+
   async transcribe(wavBytes, config) {
+    // 显式指定外部引擎时跳过 DSH
+    if (config.asrEngine === 'external') {
+      if (!config.externalAsrCommand) throw new Error('asrEngine=external 但未配置 externalAsrCommand')
+      return this.applyHotwords(await this.transcribeExternally(wavBytes, config), config)
+    }
     if (!this.speechToText) {
       if (!config.externalAsrCommand) {
         throw new Error('DSH 语音识别服务未就绪，且未配置 externalAsrCommand。请在「设置 → 插件」启用 experimental speech-to-text，或配置外部识别命令。')
@@ -468,13 +523,13 @@ export class BridgeRuntime extends EventEmitter {
       const transcript = await this.speechToText.transcribe(spec, controller.signal)
       this.lastInferenceSeconds = transcript?.inferenceSeconds ?? 0
       this.lastProviderId = String(spec?.provider?.info?.id ?? spec?.provider?.id ?? '') || null
-      return String(transcript?.text ?? '').trim()
+      return this.applyHotwords(String(transcript?.text ?? '').trim(), config)
     } catch (error) {
       // DSH 的本地识别 provider 没准备好（模型没下载）时，不要整条链路失败，
       // 退回 externalAsrCommand 至少能出字。
       if (config.externalAsrCommand) {
         this.note('warn', `DSH 识别不可用（${error?.message ?? error}），回退到外部命令`)
-        return this.transcribeExternally(wavBytes, config)
+        return this.applyHotwords(await this.transcribeExternally(wavBytes, config), config)
       }
       throw error
     } finally {

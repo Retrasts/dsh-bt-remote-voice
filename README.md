@@ -104,6 +104,63 @@ npm run live -- --address <MAC>  # 只录音存 WAV，不做识别
 ✅ 通过：本插件解码结果与标准分段参考实现逐样本一致（误差 0）
 ```
 
+## 识别精度调优
+
+三件事都做成可配置的：
+
+### 1. 音频前端（默认开）
+
+- **自适应归一化**：峰值缩放到 90% 满量程，避免削波（实测削波会让「提速」变「提诉」）
+- **首尾静音裁剪**：20 ms 窗能量 VAD，砍掉遥控器从按下到开口的空档
+- 关闭裁剪：`trimSilence: false`
+
+### 2. 引擎选择
+
+```yaml
+- id: bt-remote-voice
+  config:
+    asrEngine: dsh          # dsh = 用 DSH 的 speechToText（默认）
+                            # external = 直接走 externalAsrCommand
+    externalAsrCommand: "python3 /path/to/paraformer-cli.py"
+```
+
+实测横评（同一批录音）：
+
+| 录音 | SenseVoice | Paraformer |
+|---|---|---|
+| 立即提速 | 立即提**诉** | 立即提**速** |
+| 老版本 | 老婆本 | 老版本 |
+| 10.126.13.217 | **10.126.13.217**（ITN） | 幺零点幺二六点幺三点二幺七 |
+
+Paraformer 词准度略好，SenseVoice 的数字正规化更好。随包的
+`scripts/paraformer-cli.py` 支持 `PF_ENGINE=paraformer|sensevoice` 切换。
+
+### 3. 热词表（后处理替换）
+
+不改模型、不加延迟，只在你给的词表上做一次字符串替换：
+
+```json
+{
+  "replacements": {
+    "提诉": "提速",
+    "老婆本": "老版本",
+    "d s h": "dsh"
+  }
+}
+```
+
+```yaml
+- id: bt-remote-voice
+  config:
+    hotwordsFile: "/home/zeiet/.config/dsh/bt-remote-hotwords.json"
+```
+
+匹配是大小写不敏感的，**长键优先**，避免「老版本」被短键抢先命中。文件改动后自动重新加载（按 mtime 缓存）。
+
+为什么不用模型级热词：sherpa-onnx 的 Paraformer 绑定只支持 `greedy_search`，
+`hotwords_file` 只在 transducer 系列可用；SenseVoice 的 `hr_lexicon` 需要配套 BPE
+词典。后处理替换在工程上最稳，也不挑引擎。
+
 ## 使用
 
 1. 打开「设置 → 插件 → 蓝牙遥控器语音」，确认状态是 `ready`，设备匹配到 profile
