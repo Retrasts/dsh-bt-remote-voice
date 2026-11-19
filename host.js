@@ -21,6 +21,7 @@
 import { EventEmitter } from 'node:events'
 
 import { AtvvSession, pcmToWav, hex } from './lib/atvv.js'
+import { trimSilence } from './lib/adpcm.js'
 import { BlueZClient } from './lib/bluez.js'
 import { KeyChannel } from './lib/keys.js'
 import {
@@ -65,6 +66,8 @@ const DEFAULT_CONFIG = {
    * 例：python3 /path/to/paraformer-cli.py
    */
   externalAsrCommand: '',
+  /** 识别前是否裁掉首尾静音（减少幻听）。 */
+  trimSilence: true,
   /** 连接失败后是否自动重试（设备超时断开、休眠唤醒等场景）。 */
   autoReconnect: true,
   /**
@@ -412,6 +415,12 @@ export class BridgeRuntime extends EventEmitter {
 
   /** PCM 到手：转 WAV 交给 DSH 语音识别。 */
   async handlePcm(samples, config) {
+    // 先裁掉首尾静音：遥控器从按下到开口常有几百毫秒空档，识别器容易把它幻听成词
+    const trimmed = config.trimSilence === false ? samples : trimSilence(samples)
+    if (trimmed.length !== samples.length) {
+      this.note('debug', `VAD 裁剪 ${(samples.length / 16000).toFixed(2)}s -> ${(trimmed.length / 16000).toFixed(2)}s`)
+    }
+    samples = trimmed
     const seconds = samples.length / (this.profile?.voice?.sampleRate ?? 16000)
     if (seconds * 1000 < (config.minSpeechMs ?? 300)) {
       this.note('debug', `录音过短（${seconds.toFixed(2)}s），跳过识别`)
