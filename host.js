@@ -362,6 +362,21 @@ export class BridgeRuntime extends EventEmitter {
 
       this.lastError = ''
       this.setState(STATE.READY)
+      // 挂一条 BlueZ 监听：设备断开/回来时立刻反应，而不是等下一个重试周期
+      if (!this.deviceWatcher) {
+        client.watchDeviceConnected(this.device.address, (connected) => {
+          this.note('info', `设备 Connected -> ${connected}`)
+          if (!connected) {
+            this.setState(STATE.ERROR)
+            this.lastError = '设备已断开，等待重连'
+            this.scheduleRetry(config)
+          } else if (this.state === STATE.ERROR) {
+            this.connect(config).catch(() => {})
+          }
+        }).then((cancel) => { this.deviceWatcher = cancel }).catch((error) => {
+          this.note('debug', `设备监听未建立: ${error?.message ?? error}`)
+        })
+      }
       this.startedAt = Date.now()
       this.retryCount = 0
       if (!this.heartbeat) {
@@ -392,11 +407,12 @@ export class BridgeRuntime extends EventEmitter {
     if (config.autoReconnect === false) return
     if (this.retryTimer) return
     this.retryCount = (this.retryCount ?? 0) + 1
-    if (this.retryCount > 60) {
-      this.note('warn', '自动重连已达上限（60 次），停止重试')
-      return
+    // 设备可能几小时后才回来（实测 6.5 小时），所以不设上限；前 10 次快速退避，
+    // 之后固定 60 秒一轮，日志只在第 1/10/每 60 次时打一条，避免刷屏。
+    const delay = Math.min(5000 * Math.min(this.retryCount, 12), 60_000)
+    if (this.retryCount === 1 || this.retryCount === 10 || this.retryCount % 60 === 0) {
+      this.note('debug', `等待设备重连（第 ${this.retryCount} 次尝试，间隔 ${Math.round(delay / 1000)}s）`)
     }
-    const delay = Math.min(5000 * this.retryCount, 60_000)
     this.retryTimer = setTimeout(() => {
       this.retryTimer = null
       this.note('debug', `自动重连第 ${this.retryCount} 次`)
@@ -565,6 +581,7 @@ export class BridgeRuntime extends EventEmitter {
 
   async disconnect() {
     this.disarmSilenceWatch()
+    if (this.deviceWatcher) { try { this.deviceWatcher() } catch { /* ignore */ } this.deviceWatcher = null }
     if (this.retryTimer) { clearTimeout(this.retryTimer); this.retryTimer = null }
     if (this.heartbeat) { clearInterval(this.heartbeat); this.heartbeat = null }
     if (this.channel) {
