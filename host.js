@@ -80,6 +80,11 @@ const DEFAULT_CONFIG = {
   externalAsrCommand: '',
   /** 识别前是否裁掉首尾静音（减少幻听）。 */
   trimSilence: true,
+  /**
+   * 把每段录音连同识别结果一起存盘，用于诊断「是音频差还是模型差」。
+   * 目录：~/.cache/dsh-bt-remote-voice/
+   */
+  saveAudio: false,
   /** 连接失败后是否自动重试（设备超时断开、休眠唤醒等场景）。 */
   autoReconnect: true,
   /**
@@ -454,11 +459,33 @@ export class BridgeRuntime extends EventEmitter {
       this.note('debug', `录音过短（${seconds.toFixed(2)}s），跳过识别`)
       return
     }
-    const wav = pcmToWav(samples, this.profile?.voice?.sampleRate ?? 16000)
+    const sampleRate = this.profile?.voice?.sampleRate ?? 16000
+    const wav = pcmToWav(samples, sampleRate)
     this.emit('audio', { wav, seconds })
+    let savedPath = null
+    if (config.saveAudio) {
+      try {
+        const os = await import('node:os')
+        const path = await import('node:path')
+        const fs = await import('node:fs')
+        const dir = path.join(os.homedir(), '.cache', 'dsh-bt-remote-voice')
+        fs.mkdirSync(dir, { recursive: true })
+        savedPath = path.join(dir, `${new Date().toISOString().replace(/[:.]/g, '-')}.wav`)
+        fs.writeFileSync(savedPath, Buffer.from(wav))
+      } catch (error) {
+        this.note('warn', `录音存盘失败: ${error?.message ?? error}`)
+      }
+    }
     this.setState(STATE.TRANSCRIBING)
     try {
       const text = await this.transcribe(wav, config)
+      if (savedPath) {
+        try {
+          const fs = await import('node:fs')
+          fs.writeFileSync(savedPath.replace(/\.wav$/, '.txt'), text)
+          this.note('debug', `录音已存 ${savedPath} -> ${text}`)
+        } catch { /* ignore */ }
+      }
       this.lastTranscript = text
       this.lastAudioSeconds = seconds
       this.transcribeCount += 1
