@@ -1,0 +1,7 @@
+[Unit]
+Description=DSH 蓝牙遥控器插件连接看门狗
+After=default.target
+
+[Service]
+Type=oneshot
+ExecStart=/bin/bash %h/.local/bin/mi-remote-watchdog.sh

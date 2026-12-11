@@ -685,6 +685,37 @@ function registerRoutes(ctx, scope, runtime, config) {
         send(res, 200, { ok: true })
       }],
       ['exact', `${ROUTE_PREFIX}/log`, async (req, res) => send(res, 200, { log: runtime.logBuffer })],
+      ['exact', `${ROUTE_PREFIX}/selftest`, async (req, res) => {
+        // 用最近的录音走一遍当前配置的识别链路，回报引擎与耗时
+        const fs = await import('node:fs')
+        const path = await import('node:path')
+        const dir = path.join(process.cwd(), '..', 'voice_out')
+        let wav = null
+        try {
+          const files = fs.readdirSync(dir).filter((f) => f.endsWith('.wav')).sort()
+          if (files.length) wav = path.join(dir, files[files.length - 1])
+        } catch { /* ignore */ }
+        if (!wav) {
+          send(res, 200, { ok: false, error: `没有可用于自检的 wav（期望目录 ${dir}）` })
+          return
+        }
+        const started = Date.now()
+        try {
+          const bytes = fs.readFileSync(wav)
+          const text = await runtime.transcribe(new Uint8Array(bytes), config)
+          send(res, 200, {
+            ok: true,
+            file: path.basename(wav),
+            engine: runtime.speechToText ? 'dsh' : 'external',
+            provider: runtime.lastProviderId ?? null,
+            text,
+            inferenceSeconds: runtime.lastInferenceSeconds,
+            totalMs: Date.now() - started,
+          })
+        } catch (error) {
+          send(res, 200, { ok: false, error: String(error?.message ?? error) })
+        }
+      }],
       ['prefix', `${ROUTE_PREFIX}/`, async (req, res) => send(res, 404, { ok: false, error: 'not found' })],
     ]
     for (const [kind, path, handler] of routes) {

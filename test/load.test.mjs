@@ -60,7 +60,7 @@ test('版本号在 package.json / host.js / 市场条目之间一致', async () 
   }
 })
 
-test('webServer 路由注册：6 条，且 state 返回诊断快照', async () => {
+test('webServer 路由注册：7 条，且 state 返回诊断快照', async () => {
   const mod = await import('../host.js')
   const registered = []
   const injected = {}
@@ -80,10 +80,11 @@ test('webServer 路由注册：6 条，且 state 返回诊断快照', async () =
     },
   }
   injected.webServer(scope)
-  assert.equal(registered.length, 6)
+  assert.equal(registered.length, 7)
   const kinds = registered.map((r) => `${r.kind}:${r.path}`)
   assert.ok(kinds.some((k) => k === 'exact:/dsh-bt-remote-voice/state'))
   assert.ok(kinds.some((k) => k === 'exact:/dsh-bt-remote-voice/connect'))
+  assert.ok(kinds.some((k) => k === 'exact:/dsh-bt-remote-voice/selftest'))
   assert.ok(kinds.some((k) => k.startsWith('prefix:')))
 
   // 调用 state 处理器

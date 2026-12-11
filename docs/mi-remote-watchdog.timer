@@ -1,0 +1,9 @@
+[Unit]
+Description=每 30 秒检查一次遥控器插件连接
+
+[Timer]
+OnBootSec=60
+OnUnitActiveSec=30
+
+[Install]
+WantedBy=timers.target
